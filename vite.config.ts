@@ -20,40 +20,52 @@ const localApiProxy = () => ({
           const cleanUrl = url.split('?')[0].replace(/\/$/, ''); // Remove trailing slash
           const modulePath = `.${cleanUrl}.ts`;
 
-          const module = await server.ssrLoadModule(modulePath);
+          // Capture body stream synchronously before any await so GET/empty requests
+          // never miss the 'end' event while ssrLoadModule compiles the handler.
+          const bodyPromise = new Promise<string>((resolve) => {
+            if (req.readableEnded) {
+              resolve('');
+              return;
+            }
+            let raw = '';
+            req.on('data', (chunk: any) => { raw += chunk.toString(); });
+            req.on('end', () => resolve(raw));
+            req.on('error', () => resolve(raw));
+          });
+
+          const [module, body] = await Promise.all([
+            server.ssrLoadModule(modulePath),
+            bodyPromise,
+          ]);
 
           // Parse query parameters to mimic Vercel serverless request shape
           const parsedUrl = new URL(url, 'http://localhost');
           req.query = Object.fromEntries(parsedUrl.searchParams.entries());
 
-          let body = '';
-          req.on('data', (chunk: any) => { body += chunk.toString(); });
-          req.on('end', async () => {
-            try {
-              if (body) {
-                try { req.body = JSON.parse(body); } catch (e) { req.body = body; }
-              } else {
-                req.body = {};
-              }
-
-              res.status = (code: number) => { res.statusCode = code; return res; };
-              res.json = (data: any) => {
-                res.setHeader('Content-Type', 'application/json');
-                res.end(JSON.stringify(data));
-              };
-
-              await module.default(req, res);
-            } catch (error: any) {
-              console.error(`[Local API Proxy] Error in ${modulePath}:`, error);
-              res.setHeader('Content-Type', 'application/json');
-              res.statusCode = 500;
-              res.end(JSON.stringify({
-                success: false,
-                error: "Internal Server Error in Local API Proxy",
-                message: error.message
-              }));
+          try {
+            if (body) {
+              try { req.body = JSON.parse(body); } catch (e) { req.body = body; }
+            } else {
+              req.body = {};
             }
-          });
+
+            res.status = (code: number) => { res.statusCode = code; return res; };
+            res.json = (data: any) => {
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify(data));
+            };
+
+            await module.default(req, res);
+          } catch (error: any) {
+            console.error(`[Local API Proxy] Error in ${modulePath}:`, error);
+            res.setHeader('Content-Type', 'application/json');
+            res.statusCode = 500;
+            res.end(JSON.stringify({
+              success: false,
+              error: "Internal Server Error in Local API Proxy",
+              message: error.message
+            }));
+          }
         } catch (e) {
           console.error('[Local API Proxy] Route not found or load error:', e);
           res.statusCode = 404;
@@ -74,8 +86,8 @@ export default defineConfig(({ mode }) => {
 
   // Dynamically resolve the GitHub owner and repository at build-time
   const netlifyMatch = process.env.REPOSITORY_URL?.match(/github\.com\/([^\/]+)\/([^\/.]+)/);
-  const owner = process.env.VITE_GITHUB_OWNER || process.env.VERCEL_GIT_REPO_OWNER || netlifyMatch?.[1] || "Shivanshvyas1729";
-  const repo = process.env.VITE_GITHUB_REPO || process.env.VERCEL_GIT_REPO_SLUG || netlifyMatch?.[2] || "My_personal_portfolio";
+  const owner = process.env.VITE_GITHUB_OWNER || process.env.GITHUB_OWNER || process.env.VERCEL_GIT_REPO_OWNER || netlifyMatch?.[1] || "Shivanshvyas1729";
+  const repo = process.env.VITE_GITHUB_REPO || process.env.GITHUB_REPO || process.env.VERCEL_GIT_REPO_SLUG || netlifyMatch?.[2] || "My_personal_portfolio";
 
   return {
     define: {
